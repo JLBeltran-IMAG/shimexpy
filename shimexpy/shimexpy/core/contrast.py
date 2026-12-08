@@ -1,5 +1,5 @@
 """
-This module provides functions for retrieving and computing X-ray multicontrast images using Spatial Harmonic Imaging (SHI). It extracts harmonic information from the Fourier spectrum to reconstruct absorption, dark-field scattering, and differential phase contrast images.
+This module provides functions for retrieving and computing X-ray multicontrast images using Spatial Harmonic Imaging (SHI). It extracts harmonic information from the Fourier spectrum to reconstruct absorption, dark-field (scattering), and differential phase contrast images.
 
 The module supports individual and combined contrast retrieval, directional analysis of scattering and phase signals, harmonic-specific contrast computation, and multiple phase-unwrapping algorithms.
 
@@ -18,11 +18,9 @@ from .fourier_harmonics import (
     get_fourier_harmonics
 )
 
-from ..utils.parallelization import apply_harmonic_chunking
+from ..utils.parallelization import _apply_harmonic_chunking
 
 
-# Contrast retrieval specifications
-# These are the types of contrast that can be retrieved for "get_contrast(...)" function
 CONTRASTS = {
     "horizontal": [
         "harmonic_horizontal_positive",
@@ -70,7 +68,6 @@ CONTRASTS_CLI = {
 }
 
 
-# -------------------- contrast retrieval
 def _compute_phase_map(
     ifft_harmonics: xr.DataArray,
     main_harmonic: xr.DataArray,
@@ -174,6 +171,74 @@ def _compute_scattering(ifft_harmonics, main_harmonic, eps=1e-12):
     return scattering_value
 
 
+def _harmonic_direction_weights(
+    block_grid: dict,
+    labels: list,
+    direction: str
+) -> xr.DataArray:
+    """
+    Calculates weights based on the spatial direction of harmonic blocks relative to a reference block.
+
+    This function computes the directional weight for each harmonic block defined in `labels`,
+    relative to the 'harmonic_00' reference block found in `block_grid`. It calculates
+    the centroids of the blocks and determines weights based on the specified `direction`.
+
+    Parameters
+    ----------
+    block_grid : dict
+        A dictionary where keys are harmonic labels (str) and values are tuples or lists
+        containing boundary coordinates in the order (top, bottom, left, right).
+        Must contain the key "harmonic_00" to serve as the reference origin.
+    labels : list
+        A list of strings representing the harmonic labels for which weights should be calculated.
+    direction : str
+        The direction to emphasize. Options are:
+        - "horizontal": Weights are based on the horizontal distance ratio (wx / hypotenuse).
+        - "vertical": Weights are based on the vertical distance ratio (wy / hypotenuse).
+        - "bidirectional": All weights are set to 1.0.
+
+    Returns
+    -------
+    xr.DataArray
+        An xarray DataArray containing the calculated weights.
+        - Dims: ["harmonic"]
+        - Coords: {"harmonic": labels}
+        - Dtype: np.float32
+
+    Raises
+    ------
+    ValueError
+        If the provided `direction` is not one of "horizontal", "vertical", or "bidirectional".
+    """
+    top0, bottom0, left0, right0 = block_grid["harmonic_00"]
+    cy0 = 0.5 * (top0 + bottom0)
+    cx0 = 0.5 * (left0 + right0)
+
+    w = []
+
+    for label in labels:
+        top, bottom, left, right = block_grid[label]
+        cy = 0.5 * (top + bottom)
+        cx = 0.5 * (left + right)
+
+        wx = abs(cx - cx0)
+        wy = abs(cy - cy0)
+        hyp = np.hypot(wx, wy)
+
+        if direction == "horizontal": w.append(wx / hyp)
+        elif direction == "vertical": w.append(wy / hyp)
+        elif direction == "bidirectional": w.append(1.0)
+        else: raise ValueError(f"Unknown direction: {direction}")
+
+    weights = xr.DataArray(
+        np.asarray(w, dtype=np.float32),
+        dims=["harmonic"],
+        coords={"harmonic": labels}
+    )
+
+    return weights
+
+
 def contrast_retrieval(
     harmonics: xr.DataArray,
     type_of_contrast: str,
@@ -250,74 +315,6 @@ def contrast_retrieval(
         raise ValueError(f"Unknown type_of_contrast: {type_of_contrast}")
 
 
-# --------------- Dark-field geometrical and statistical weights
-def _harmonic_direction_weights(
-    block_grid: dict, labels: list, direction: str
-) -> xr.DataArray:
-    """
-    Calculates weights based on the spatial direction of harmonic blocks relative to a reference block.
-
-    This function computes the directional weight for each harmonic block defined in `labels`,
-    relative to the 'harmonic_00' reference block found in `block_grid`. It calculates
-    the centroids of the blocks and determines weights based on the specified `direction`.
-
-    Parameters
-    ----------
-    block_grid : dict
-        A dictionary where keys are harmonic labels (str) and values are tuples or lists
-        containing boundary coordinates in the order (top, bottom, left, right).
-        Must contain the key "harmonic_00" to serve as the reference origin.
-    labels : list
-        A list of strings representing the harmonic labels for which weights should be calculated.
-    direction : str
-        The direction to emphasize. Options are:
-        - "horizontal": Weights are based on the horizontal distance ratio (wx / hypotenuse).
-        - "vertical": Weights are based on the vertical distance ratio (wy / hypotenuse).
-        - "bidirectional": All weights are set to 1.0.
-
-    Returns
-    -------
-    xr.DataArray
-        An xarray DataArray containing the calculated weights.
-        - Dims: ["harmonic"]
-        - Coords: {"harmonic": labels}
-        - Dtype: np.float32
-
-    Raises
-    ------
-    ValueError
-        If the provided `direction` is not one of "horizontal", "vertical", or "bidirectional".
-    """
-    top0, bottom0, left0, right0 = block_grid["harmonic_00"]
-    cy0 = 0.5 * (top0 + bottom0)
-    cx0 = 0.5 * (left0 + right0)
-
-    w = []
-
-    for label in labels:
-        top, bottom, left, right = block_grid[label]
-        cy = 0.5 * (top + bottom)
-        cx = 0.5 * (left + right)
-
-        wx = abs(cx - cx0)
-        wy = abs(cy - cy0)
-        hyp = np.hypot(wx, wy)
-
-        if direction == "horizontal": w.append(wx / hyp)
-        elif direction == "vertical": w.append(wy / hyp)
-        elif direction == "bidirectional": w.append(1.0)
-        else: raise ValueError(f"Unknown direction: {direction}")
-
-    weights = xr.DataArray(
-        np.asarray(w, dtype=np.float32),
-        dims=["harmonic"],
-        coords={"harmonic": labels}
-    )
-
-    return weights
-
-
-# -------------------- main functions
 def get_spatial_harmonics(
     image: np.ndarray,
     projected_grid: float,
@@ -362,6 +359,28 @@ def get_spatial_harmonics(
 
         4. block_grid : dict
             The Fourier-space window boundaries used to isolate each spatial harmonic.
+    
+    Examples
+    --------
+    ```py
+    import numpy as np
+    from shimexpy import get_spatial_harmonics
+
+    Nx, Ny = 256, 256
+    period = 5
+    radius = 100
+    mod_depth = 1.0
+    object_absorption = 0.5
+
+    y, x = np.indices((Ny, Nx), dtype=np.float32)
+
+    grid = 1 - mod_depth * (
+        (1 + np.cos(2 * np.pi * x / period)) *
+        (1 + np.cos(2 * np.pi * y / period)) / 4
+    )
+
+    h0, amp, phase, blocks = get_spatial_harmonics(grid, period)
+    ```
     """
     # Perform the Fourier transform and extract harmonics
     result = shi_fft(image, projected_grid)
@@ -395,7 +414,7 @@ def get_spatial_harmonics(
 
 
 def get_contrast(
-    sample_img: np.ndarray,
+    smp_img: np.ndarray,
     reference: xr.DataArray,
     ref_block_grid: dict,
     type_of_contrast: str,
@@ -410,7 +429,7 @@ def get_contrast(
 
     Parameters
     ----------
-    sample_img : np.ndarray
+    smp_img : np.ndarray
         The sample image to analyze.
     reference : xr.DataArray
         The precomputed reference contrast corresponding to the selected `type_of_contrast`. For directional contrasts, the reference must contain the corresponding harmonic components.
@@ -444,8 +463,35 @@ def get_contrast(
     ------
     ValueError
         If the specified contrast type or direction is not supported.
+    
+    Examples
+    --------
+    ```py
+    import numpy as np
+    from shimexpy import get_spatial_harmonics, get_contrast
+
+    Nx, Ny = 256, 256
+    period = 5
+    radius = 100
+    mod_depth = 1.0
+    object_absorption = 0.5
+    type_of_contrast = "bidirectional_scattering" # See documentation of parameters
+
+    y, x = np.indices((Ny, Nx), dtype=np.float32)
+
+    grid = 1 - mod_depth * (
+        (1 + np.cos(2 * np.pi * x / period)) *
+        (1 + np.cos(2 * np.pi * y / period)) / 4
+    )
+
+    circle = (x - Nx//2)**2 + (y - Ny//2)**2 <= radius**2
+    image = grid * (1 - object_absorption * circle)
+
+    grid_abs, grid_scatt, grid_phase, blocks = get_spatial_harmonics(grid, period)
+    smp_c = get_contrast(image, grid_scatt, blocks, type_of_contrast)
+    ```
     """
-    sample_result = shi_fft(sample_img)
+    sample_result = shi_fft(smp_img)
     sample_harmonics, _ = get_fourier_harmonics(
         sample_result.fft, None, None, reference=False, reference_block_grid=ref_block_grid
     )
@@ -453,7 +499,7 @@ def get_contrast(
 
     if type_of_contrast == "absorption":
         sample_contrast = contrast_retrieval(sample_harmonics_chunked, "absorption")
-        output = sample_contrast - reference
+        output = abs(sample_contrast - reference)
 
     elif "_scattering" in type_of_contrast or "_phasemap" in type_of_contrast:
         direction, contrasts = type_of_contrast.split('_')
@@ -482,63 +528,91 @@ def get_contrast(
     return contrast
 
 
-def get_contrasts(sample_img, reference, ref_block_grid, unwrap = None):
+def get_contrasts(
+    smp_img: np.ndarray,
+    reference: tuple[xr.DataArray, xr.DataArray, xr.DataArray],
+    ref_block_grid: dict,
+    unwrap: str | None = None
+) -> tuple:
     """
-    Compute all contrast types for a sample image against reference images.
-    
+    Retrieve all classical multicontrast images from a Spatial Harmonic Imaging (SHI) measurement.
+
+    This function extracts the spatial harmonic components from the Fourier spectrum of a sample image and applies contrast-specific operations to reconstruct absorption, scattering, and differential phase contrast images.
+
+    Unlike `get_contrast`, this function retrieves all three contrasts simultaneously, reusing the Fourier transform and harmonic extraction of the sample image. Scattering and differential phase contrasts are computed in the bidirectional configuration.
+
     Parameters
     ----------
-    sample_img : np.ndarray
+    smp_img : np.ndarray
         The sample image to analyze.
-    reference : tuple
-        A tuple containing (reference_absorption, reference_scattering, 
-        reference_diff_phase).
+    reference : tuple[xr.DataArray, xr.DataArray, xr.DataArray]
+        A tuple containing the precomputed reference absorption, scattering, and differential phase maps obtained from `get_spatial_harmonics`.
     ref_block_grid : dict
-        A dictionary containing the limits for each harmonic in the reference image.
+        A dictionary containing the boundaries of the windows surrounding each spatial harmonic in the reference Fourier spectrum. These boundaries are reused to extract the corresponding harmonics from the sample image.
     unwrap : str, optional
-        The unwrapping algorithm to use for phase map retrieval. Default is None.
-        
+        The phase-unwrapping algorithm to use when retrieving differential phase contrast. Default is None.
+
+        > **Note:** The available phase-unwrapping algorithms are implemented in the `unwrapping` submodule and can also be used independently with NumPy `ndarray` inputs. In this function, phase unwrapping is performed through `contrast_retrieval`.
+
     Returns
     -------
-    tuple
-        A tuple containing (absorption_contrast, scattering_contrast, 
-        diff_phase_contrast).
+    abs_contrast : xr.DataArray
+        The reconstructed absorption contrast map, computed as the difference between the sample and reference absorption maps.
+    sct_contrast : xr.DataArray
+        The reconstructed bidirectional dark-field scattering contrast map, obtained by summing the differences between the corresponding sample and reference harmonic components.
+    dpc_contrast : xr.DataArray
+        The reconstructed bidirectional differential phase contrast map, obtained by combining the phase differences of the corresponding positive and negative harmonic components.
+
+    Examples
+    --------
+    ```py
+    import numpy as np
+    from shimexpy import get_spatial_harmonics, get_contrasts
+    
+    Nx, Ny = 256, 256
+    period = 5
+    radius = 100
+    mod_depth = 1.0
+    object_absorption = 0.5
+    
+    y, x = np.indices((Ny, Nx), dtype=np.float32)
+    
+    grid = 1 - mod_depth * (
+        (1 + np.cos(2 * np.pi * x / period)) *
+        (1 + np.cos(2 * np.pi * y / period)) / 4
+    )
+    
+    circle = (x - Nx//2)**2 + (y - Ny//2)**2 <= radius**2
+    image = grid * (1 - object_absorption * circle)
+    
+    grid_abs, grid_scatt, grid_phase, blocks = get_spatial_harmonics(grid, period)
+    reference = (grid_abs, grid_scatt, grid_phase)
+    absorption, scattering, phase = get_contrasts(image, reference, blocks)
+    ```
     """
     # Sample
-    # Contrast retrieval of sample image
-    sample_result = shi_fft(sample_img)
-    sample_fft_img = sample_result.fft
-    sample_harmonics, _ = get_fourier_harmonics(
-        sample_fft_img,
-        None,
-        None,
-        reference=False,
-        reference_block_grid=ref_block_grid
+    smp_FFT = shi_fft(smp_img)
+    smp_fft = smp_FFT.fft
+    smp_fourier_hs, _ = get_fourier_harmonics(
+        smp_fft, None, None, reference=False, reference_block_grid=ref_block_grid
     )
-    sample_harmonics_chunked = sample_harmonics.chunk(
-        {"harmonic": 1, "ky": -1, "kx": -1}
-    )
+    smp_fourier_hs_chunked = smp_fourier_hs.chunk({"harmonic": 1, "ky": -1, "kx": -1})
 
-    # Contrast retrieval reference and sample images
-    sample_absorption = contrast_retrieval(
-        sample_harmonics_chunked, "absorption"
-    )
-    sample_scattering = contrast_retrieval(
-        sample_harmonics_chunked, "scattering"
-    )
-    sample_diff_phase = contrast_retrieval(
-        sample_harmonics_chunked, "phasemap", unwrap=unwrap
-    )
+    # Contrast retrieval (Sample - Reference)
+    smp_abs = contrast_retrieval(smp_fourier_hs_chunked, "absorption")
+    smp_sct = contrast_retrieval(smp_fourier_hs_chunked, "scattering")
+    smp_dpc = contrast_retrieval(smp_fourier_hs_chunked, "phasemap", unwrap=unwrap)
 
-    harmonics = CONTRASTS["bidirectional"]
+    direction = "bidirectional"
+    hs = CONTRASTS[direction]
 
-    absorption = sample_absorption - reference[0]
-    scattering = (sample_scattering.sel(harmonic=harmonics) - 
-                  reference[1].sel(harmonic=harmonics))
-    diff_phase = (sample_diff_phase.sel(harmonic=harmonics) - 
-                  reference[2].sel(harmonic=harmonics))
+    absorption = abs(smp_abs - reference[0])
+    scattering = smp_sct.sel(harmonic=hs) - reference[1].sel(harmonic=hs)
+    diff_phase = smp_dpc.sel(harmonic=hs) - reference[2].sel(harmonic=hs)
 
-    scattering = scattering.sum("harmonic")
+    weights = _harmonic_direction_weights(ref_block_grid, hs, direction)
+    scattering = abs(scattering * weights).sum("harmonic") / weights.sum("harmonic")
+
     diff_phase = (
         diff_phase.sel(harmonic="harmonic_horizontal_positive")
         - diff_phase.sel(harmonic="harmonic_horizontal_negative")
@@ -546,77 +620,94 @@ def get_contrasts(sample_img, reference, ref_block_grid, unwrap = None):
         - diff_phase.sel(harmonic="harmonic_vertical_negative")
     )
 
-    # ---------
-    #  Compute
-    # ---------
-    (
-        absorption_contrast,
-        scattering_contrast,
-        diff_phase_contrast
-    ) = compute(absorption, scattering, diff_phase)
+    # Compute
+    abs_contrast, sct_contrast, dpc_contrast = compute(absorption, scattering, diff_phase)
 
-    return absorption_contrast, scattering_contrast, diff_phase_contrast
+    return abs_contrast, sct_contrast, dpc_contrast
 
 
-def get_all_contrasts(sample_img, reference_img, projected_grid, unwrap = None):
+def get_all_contrasts(
+    smp_img: np.ndarray,
+    ref_img: np.ndarray,
+    projected_grid: float,
+    unwrap: str | None = None
+) -> tuple:
     """
-    Compute all contrast types between a sample and reference image.
-    
-    This is a convenience function that performs all the steps needed to compute
-    absorption, scattering, and differential phase contrasts between two images.
-    
+    Retrieve all multicontrast components from a Spatial Harmonic Imaging (SHI) measurement.
+
+    This function extracts the spatial harmonic components from the Fourier spectra of both sample and reference images and applies contrast-specific operations to retrieve absorption, scattering, and differential phase contrasts.
+
+    Unlike `get_contrasts`, this function processes both images internally, without requiring precomputed reference contrasts or harmonic window boundaries. Scattering and differential phase contrasts are returned individually for each spatial harmonic, without directional combination.
+
     Parameters
     ----------
-    sample_img : np.ndarray
+    smp_img : np.ndarray
         The sample image to analyze.
-    reference_img : np.ndarray
-        The reference image to compare against.
+    ref_img : np.ndarray
+        The reference image used for relative contrast retrieval.
     projected_grid : float
-        The projected grid period (in real-space units) used to compute the spatial 
-        frequency axes.
+        The projected grid period used to determine the spatial harmonic positions in the Fourier spectrum.
     unwrap : str, optional
-        The unwrapping algorithm to use for phase map retrieval. Default is None.
-        
+        The phase-unwrapping algorithm to use when retrieving differential phase contrast. Default is None.
+
+        > **Note:** The available phase-unwrapping algorithms are implemented in the `unwrapping` submodule and can also be used independently with NumPy `ndarray` inputs.
+
     Returns
     -------
-    tuple
-        A tuple containing (absorption_contrast, scattering_contrast, 
-        diff_phase_contrast).
+    absorption_contrast : xr.DataArray
+        The reconstructed absorption contrast map, computed as the difference between the sample and reference absorption maps.
+    scattering_contrast : xr.DataArray
+        The reconstructed scattering contrast maps for each spatial harmonic, computed relative to the corresponding reference components.
+    diff_phase_contrast : xr.DataArray
+        The reconstructed differential phase contrast maps for each spatial harmonic, computed relative to the corresponding reference phase maps.
+
+    Examples
+    --------
+    Generate synthetic sample and reference images and retrieve all contrast components.
+
+    ```py
+    import numpy as np
+    from shimexpy import get_all_contrasts
+
+    Nx, Ny = 256, 256
+    period = 5
+    radius = 100
+    mod_depth = 1.0
+    object_absorption = 0.5
+
+    y, x = np.indices((Ny, Nx), dtype=np.float32)
+
+    grid = 1 - mod_depth * (
+        (1 + np.cos(2 * np.pi * x / period)) *
+        (1 + np.cos(2 * np.pi * y / period)) / 4
+    )
+
+    circle = (x - Nx//2)**2 + (y - Ny//2)**2 <= radius**2
+    image = grid * (1 - object_absorption * circle)
+
+    absorption, scattering, phase = get_all_contrasts(image, grid, period)
+    ```
     """
     # Reference
-    # Contrast retrieval of reference image
-    (
-        ref_absorption,
-        ref_scattering,
-        ref_diff_phase,
-        ref_block_grid
-    ) = get_spatial_harmonics(reference_img, projected_grid, unwrap=unwrap)
+    ref_abs, ref_sct, ref_dpc, blocks = get_spatial_harmonics(ref_img, projected_grid, unwrap=unwrap)
 
-    (
-        sample_absorption,
-        sample_scattering,
-        sample_diff_phase,
-        _
-    ) = get_spatial_harmonics(sample_img, projected_grid, ref_block_grid, unwrap=unwrap)
+    # Sample
+    smp_abs, smp_sct, smp_dpc, _ = get_spatial_harmonics(smp_img, projected_grid, blocks, unwrap=unwrap)
 
-    # ---------
-    #  Compute
-    # ---------
-    absorption = sample_absorption - ref_absorption
-    scattering = sample_scattering - ref_scattering
-    diff_phase = sample_diff_phase - ref_diff_phase
+    # Compute
+    absorption = smp_abs - ref_abs
+    scattering = smp_sct - ref_sct
+    diff_phase = smp_dpc - ref_dpc
 
-    (
-        absorption_contrast,
-        scattering_contrast,
-        diff_phase_contrast
-    ) = compute(absorption, scattering, diff_phase)
+    abs_contrast, sct_contrast, dpc_contrast = compute(absorption, scattering, diff_phase)
 
-    return absorption_contrast, scattering_contrast, diff_phase_contrast
+    return abs_contrast, sct_contrast, dpc_contrast
 
+
+# Everything done until here
 
 def get_all_harmonic_contrasts(
-    sample_img, reference, ref_block_grid, unwrap=None
+    smp_img, reference, ref_block_grid, unwrap=None
 ):
     """
     Compute harmonic-level contrasts for a sample image against reference harmonics.
@@ -625,7 +716,7 @@ def get_all_harmonic_contrasts(
 
     Parameters
     ----------
-    sample_img : np.ndarray
+    smp_img : np.ndarray
         The sample image to analyze.
     reference : tuple
         A tuple containing (reference_absorption, reference_scattering, 
@@ -642,7 +733,7 @@ def get_all_harmonic_contrasts(
         {harmonic_name: xr.DataArray}
     """
     # --- Step 1: FFT and harmonic extraction
-    sample_fft_img = shi_fft(sample_img).fft
+    sample_fft_img = shi_fft(smp_img).fft
     sample_harmonics, _ = get_fourier_harmonics(
         sample_fft_img,
         None,
@@ -652,7 +743,7 @@ def get_all_harmonic_contrasts(
     )
 
     # Apply Dask chunking (lazy operation, no compute)
-    sample_harmonics = apply_harmonic_chunking(sample_harmonics)
+    sample_harmonics = _apply_harmonic_chunking(sample_harmonics)
 
     # --- Step 2: Compute contrasts lazily (no .compute() yet)
     sample_absorption = contrast_retrieval(sample_harmonics, "absorption")

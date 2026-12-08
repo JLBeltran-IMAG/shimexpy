@@ -158,7 +158,78 @@ def shi_fft(
     logspect: bool = False
 ) -> FFTResult:
     """
-    Automatically select CPU or GPU FFT depending on CuPy availability.
+    Compute the two-dimensional Fourier transform of a Spatial Harmonic Imaging (SHI) image.
+
+    This function automatically selects the CPU or GPU backend to compute
+    the orthonormal 2D Fast Fourier Transform (FFT). The zero-frequency
+    component is shifted to the center of the Fourier spectrum.
+
+    When GPU acceleration is enabled, the computation is performed using
+    CuPy and NVIDIA's cuFFT library. Otherwise, NumPy is used.
+
+    Parameters
+    ----------
+    image : np.ndarray
+        The two-dimensional input image to transform.
+    projected_grid : float, optional
+        The projected grid period used to compute the spatial frequency axes.
+        If None, the frequency axes are not computed. Default is None.
+    logspect : bool, optional
+        If True, returns the logarithmic amplitude spectrum computed as
+        `log10(1 + abs(FFT))`. Otherwise, returns the complex Fourier
+        transform. Default is False.
+
+    Returns
+    -------
+    result : FFTResult
+        A named tuple containing:
+
+        - `kx`: Spatial frequency axis along the x direction.
+        - `ky`: Spatial frequency axis along the y direction.
+        - `fft`: The centered Fourier transform or its logarithmic amplitude
+          spectrum, depending on `logspect`.
+
+        Both frequency axes are None if `projected_grid` is not specified.
+
+    Notes
+    -----
+    The input image is internally cast to `np.float32` before computing
+    the Fourier transform. Regardless of the selected computational backend,
+    the results are returned as NumPy arrays.
+
+    The frequency axes are computed using `np.fft.fftfreq` with a spacing
+    of `1 / projected_grid` and are returned without frequency shifting.
+
+    Examples
+    --------
+    Generate a synthetic SHI image and compute its logarithmic Fourier spectrum.
+
+    ```py
+    import numpy as np
+    import matplotlib.pyplot as plt
+    from shimexpy import shi_fft
+
+    Nx, Ny = 256, 256
+    period = 5
+    radius = 100
+    mod_depth = 1.0
+    object_absorption = 0.5
+
+    y, x = np.indices((Ny, Nx), dtype=np.float32)
+
+    grid = 1 - mod_depth * (
+        (1 + np.cos(2 * np.pi * x / period)) *
+        (1 + np.cos(2 * np.pi * y / period)) / 4
+    )
+
+    circle = (x - Nx//2)**2 + (y - Ny//2)**2 <= radius**2
+    image = grid * (1 - object_absorption * circle)
+
+    result = shi_fft(image, period, logspect=True)
+
+    plt.imshow(result.fft, cmap="inferno")
+    plt.show()
+    ```
     """
     if _USE_CUDA:
         return _shi_fft_gpu(image, projected_grid, logspect)
@@ -372,60 +443,98 @@ def get_fourier_harmonics(
     limit_band: float = 0.5
 ) -> tuple[xr.DataArray, dict[str, list[np.integer]]]:
     """
-    Extracts and labels spatial harmonics from a 2D Fourier spectrum, returning them as a structured xarray DataArray.
+    Extract and label fourier harmonics from a two-dimensional Fourier spectrum.
 
-    This function can operate in two modes:
-      - Reference mode (`reference=True`): Automatically identifies and extracts harmonics from the given Fourier spectrum.
-      - Non-reference mode (`reference=False`): Extracts harmonics using pre-defined spatial limits from a reference block grid.
+    This function identifies and extracts the spatial harmonic components of a Spatial Harmonic Imaging (SHI) image, returning them as a structured xarray DataArray together with their corresponding extraction window boundaries.
+
+    This function operates in two modes:
+
+    - Reference mode (`reference=True`): Automatically locates, identifies, and extracts the zero-order and eight surrounding spatial harmonics. - Non-reference mode (`reference=False`): Extracts the spatial harmonics using previously determined reference window boundaries.
 
     Parameters
     ----------
     fourier_transform : np.ndarray
-        2D array (complex-valued) representing the Fourier transform of an image.
-    ky : np.ndarray
-        1D array of vertical wavevector components corresponding to the Fourier domain's y-axis.
-    kx : np.ndarray
-        1D array of horizontal wavevector components corresponding to the Fourier domain's x-axis.
+        The centered two-dimensional complex Fourier transform of the input image.
+    ky : np.ndarray or None
+        The vertical spatial frequency axis obtained from `shi_fft`. Required for automatic harmonic identification in reference mode.
+    kx : np.ndarray or None
+        The horizontal spatial frequency axis obtained from `shi_fft`. Required for automatic harmonic identification in reference mode.
     reference : bool, optional
-        If True, harmonics are extracted by automatically locating and masking the dominant harmonic components.
-        If False, the harmonic regions are extracted using `reference_block_grid`. Default is False.
+        If True, automatically identifies and extracts the spatial harmonics from the Fourier spectrum when both frequency axes are provided. Otherwise, the harmonic regions are extracted using `reference_block_grid`. Default is False.
     reference_block_grid : dict or None, optional
-        Dictionary mapping harmonic labels to coordinate limits [top, bottom, left, right].
-        Required if `reference=False`. Ignored if `reference=True`.
+        A dictionary containing the boundaries of the windows surrounding each spatial harmonic in the reference Fourier spectrum. These boundaries are reused to extract the corresponding harmonics from the sample image. Default is None.
     limit_band : float, optional
-        Frequency distance from the center (in wavevector units) to define the harmonic extraction window. Default is 0.5.
+        The frequency-domain half-width of the harmonic extraction windows, expressed relative to the nominal fundamental spatial frequency. Default is 0.5. Only used in reference mode.
 
     Returns
     -------
     harmonics_da : xr.DataArray
-        DataArray of shape (n_harmonics, y, x) containing the extracted harmonic regions.
-        Coordinates include:
-          - "harmonic" (label for each extracted region),
-          - "y" and "x" (spatial indices of the full Fourier image).
-    labels : list of str
-        List of string labels corresponding to each harmonic.
+        The extracted complex spatial harmonic components with dimensions `("harmonic", "ky", "kx")`.
+
+        The coordinates are:
+
+        - `harmonic`: The label associated with each spatial harmonic.
+        - `ky`: Vertical indices within the extracted harmonic window.
+        - `kx`: Horizontal indices within the extracted harmonic window.
+
     block_grid : dict
-        Dictionary mapping harmonic labels to their extraction limits: [top, bottom, left, right].
+        A dictionary mapping each spatial harmonic label to its corresponding extraction window boundaries `[top, bottom, left, right]` in the original Fourier spectrum.
 
     Raises
     ------
     ValueError
-        If `reference` is False and `reference_block_grid` is not provided.
+        If automatic harmonic identification is not performed and `reference_block_grid` is not provided, or a detected harmonic cannot be identified.
 
     Notes
     -----
-    - Reference is when you are processing a reference image
+    The Fourier spectrum must be centered, while the spatial frequency axes must remain unshifted, as provided by `shi_fft`. The frequency axes are used to determine the size of the harmonic extraction windows rather than the absolute positions of the spatial harmonics.
+
+    The reference window boundaries can be reused for multiple sample images acquired under the same experimental configuration.
+
+    This function assumes a two-dimensional grid pattern compatible with the nine-harmonic SHI configuration.
 
     Examples
     --------
-    >>> da, labels, grid = get_fourier_harmonics(
-    ...     fourier_transform=my_fft,
-    ...     ky=ky_array,
-    ...     kx=kx_array,
-    ...     reference=True,
-    ...     limit_band=0.3
-    ... )
-    >>> da.sel(harmonic="harmonic_horizontal_positive").plot()
+    Generate synthetic reference and sample images and extract their corresponding spatial harmonics.
+
+    ```py
+    import numpy as np
+    import matplotlib.pyplot as plt
+    from shimexpy import shi_fft, get_fourier_harmonics
+
+    Nx, Ny = 256, 256
+    period = 5
+    radius = 100
+    mod_depth = 1.0
+    object_absorption = 0.5
+
+    y, x = np.indices((Ny, Nx), dtype=np.float32)
+
+    grid = 1 - mod_depth * (
+        (1 + np.cos(2 * np.pi * x / period)) *
+        (1 + np.cos(2 * np.pi * y / period)) / 4
+    )
+
+    circle = (x - Nx//2)**2 + (y - Ny//2)**2 <= radius**2
+    image = grid * (1 - object_absorption * circle)
+
+    ref_fft = shi_fft(grid, period)
+    smp_fft = shi_fft(image)
+
+    ref_harmonics, blocks = get_fourier_harmonics(
+        ref_fft.fft, ref_fft.ky, ref_fft.kx, reference=True
+    )
+
+    smp_harmonics, _ = get_fourier_harmonics(
+        smp_fft.fft, None, None, reference_block_grid=blocks
+    )
+
+    np.log1p(np.abs(smp_harmonics)).plot.imshow(
+        col="harmonic", col_wrap=3, cmap="inferno", size=3
+    )
+
+    plt.show()
+    ```
     """
     if reference and ky is not None and kx is not None:
         # Create a copy of the Fourier transform to avoid modifying the original.
@@ -507,6 +616,127 @@ def get_fourier_harmonics(
         )
 
         return da, reference_block_grid
+
+
+def get_projected_period(
+    ref_img: np.ndarray,
+    projected_grid: float,
+    limit_band: float = 0.5
+) -> tuple[float, dict[str, tuple[float, float]]]:
+    """
+    Estimate the projected grid period from a reference image.
+
+    This function identifies the zero-order and eight surrounding spatial harmonics (2D case) in the Fourier spectrum of a reference image. The detected harmonic positions are used to compute their corresponding carrier frequency vectors.
+
+    The projected grid period is estimated by averaging the individual periods associated with the eight surrounding spatial harmonics. A correction factor of sqrt(2) is applied to the diagonal harmonics to account for their higher spatial frequency. The initial projected grid period is used only to define the harmonic exclusion windows during peak detection.
+
+    Parameters
+    ----------
+    ref_img : np.ndarray
+        The two-dimensional reference image containing the periodic grid pattern.
+    projected_grid : float
+        An initial estimate of the projected grid period in pixels, used to determine the size of the harmonic exclusion windows.
+    limit_band : float, optional
+        The frequency-domain half-width of the harmonic exclusion windows, expressed relative to the nominal fundamental spatial frequency. Default is 0.5.
+
+    Returns
+    -------
+    projected_period : float
+        The estimated projected grid period in pixels, obtained by averaging the periods associated with the eight surrounding spatial harmonics.
+    carriers : dict[str, tuple[float, float]]
+        A dictionary mapping spatial harmonic labels to their corresponding carrier frequency vectors `(kx, ky)`, expressed in cycles per pixel.
+
+    Raises
+    ------
+    ValueError
+        If the spatial frequency axes are unavailable, a spatial harmonic cannot be identified, or the eight surrounding spatial harmonics cannot be recovered.
+
+    Notes
+    -----
+    The initial projected grid period does not determine the positions of the spatial harmonics, but only the size of the exclusion windows used during their detection.
+
+    The accuracy of the estimated period is limited by the discrete frequency resolution of the Fourier transform. Subpixel peak localization is not performed.
+
+    This function assumes a two-dimensional square and orthogonal grid pattern compatible with the nine-harmonic SHI configuration. In the future, it will be extended to handle other grid configurations.
+
+    Examples
+    --------
+    Generate a synthetic reference image with a known grid period and estimate
+    its projected period using an approximate initial value.
+
+    ```py
+    import numpy as np
+    from shimexpy import get_projected_period
+
+    Nx, Ny = 256, 256
+    period = 5.0
+    mod_depth = 1.0
+
+    y, x = np.indices((Ny, Nx), dtype=np.float32)
+
+    grid = 1 - mod_depth * (
+        (1 + np.cos(2 * np.pi * x / period)) *
+        (1 + np.cos(2 * np.pi * y / period)) / 4
+    )
+
+    estimated_period, carriers = get_projected_period(grid, 5.5)
+
+    print(f"Real period: {period}")
+    print(f"Estimated period: {estimated_period:.4f}")
+    ```
+
+    The estimated period is approximately 5.0196 pixels due to the discrete
+    frequency resolution of the Fourier spectrum.
+    """
+    ref_FFT = shi_fft(ref_img, projected_grid)
+    ref_fft = np.abs(ref_FFT.fft)
+    kx, ky = ref_FFT.kx, ref_FFT.ky
+
+    if kx is None or ky is None:
+        raise ValueError("Frequency axes are required.")
+
+    height, width = ref_fft.shape
+
+    ky_band_limit = int(np.argmin(np.abs(ky - limit_band)))
+    kx_band_limit = int(np.argmin(np.abs(kx - limit_band)))
+
+    cy, cx = divmod(int(np.argmax(ref_fft)), width)
+
+    carriers: dict[str, tuple[float, float]] = {}
+
+    for i in range(9):
+        iy, ix = divmod(int(np.argmax(ref_fft)), width)
+
+        if i == 0:
+            label = "harmonic_00"
+        else:
+            label = _identifying_harmonic(
+                np.intp(cy), np.intp(cx), np.intp(iy), np.intp(ix)
+            )
+
+            if label is None:
+                raise ValueError("Unable to identify spatial harmonic.")
+
+        carriers[label] = ((ix - cx) / width, (iy - cy) / height)
+
+        top = max(0, iy - ky_band_limit)
+        bottom = min(height, iy + ky_band_limit)
+        left = max(0, ix - kx_band_limit)
+        right = min(width, ix + kx_band_limit)
+
+        ref_fft[top:bottom, left:right] = 0
+
+    periods = [
+        (np.sqrt(2) if label.startswith("harmonic_diagonal_") else 1.0)
+        / np.hypot(fx, fy)
+        for label, (fx, fy) in carriers.items()
+        if label != "harmonic_00"
+    ]
+
+    if len(periods) != 8:
+        raise ValueError("Eight spatial harmonics could not be identified.")
+
+    return float(np.mean(periods)), carriers
 
 
 

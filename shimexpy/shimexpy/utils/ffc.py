@@ -1,5 +1,6 @@
 import numpy as np
 import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
 from skimage.transform import rotate
 
 
@@ -7,89 +8,170 @@ def ffc(
     image: np.ndarray,
     dark: np.ndarray,
     bright: np.ndarray,
-    crop: tuple[int | None, int | None, int | None, int | None] | None = None,
+    crop: tuple[int, int, int, int] | None = None,
     angle: float = 0.0,
     allow_crop: bool = False
 ) -> np.ndarray:
     """
-    Perform flat-field correction on a single image.
-    Returns the corrected image as a NumPy array.
+    Perform flat-field correction (FFC) on a single image.
 
-    Correction steps:
-        1. dark-corrected
-        2. bright-corrected
-        3. optional rotation
-        4. optional cropping
+    This function corrects the raw image for detector background and spatial intensity variations using dark-field and bright-field images. The corrected image is rescaled by the mean intensity of the dark-corrected bright-field image.
+
+    Optional rotation and cropping can be applied after flat-field correction.
 
     Parameters
     ----------
     image : np.ndarray
-        The raw input image (2D).
+        The two-dimensional raw image to correct.
     dark : np.ndarray
-        Dark-field image or stack of images. Stacks are averaged along axis 0.
+        A dark-field image or a stack of dark-field images. Three-dimensional inputs are averaged along the first axis.
     bright : np.ndarray
-        Bright-field image or stack of images. Stacks are averaged along axis 0.
-    crop : tuple or None
-        (y0, y1, x0, x1) crop region. Ignored if allow_crop=False.
-    angle : float
-        Rotation angle in degrees.
-    allow_crop : bool
-        If False, no cropping is applied even if crop is provided.
+        A bright-field image or a stack of bright-field images. Three-dimensional inputs are averaged along the first axis.
+    crop : tuple or None, optional
+        The cropping boundaries `(y0, y1, x0, x1)` in pixels. Default is None.
+    angle : float, optional
+        The rotation angle in degrees applied after flat-field correction. Default is 0.0.
+    allow_crop : bool, optional
+        If True, cropping is applied using the specified `crop` boundaries. Default is False.
 
     Returns
     -------
-    corrected : np.ndarray (float32)
-        The flat-field corrected image.
+    corrected : np.ndarray
+        The flat-field corrected image in float32 format.
+
+    Raises
+    ------
+    ValueError
+        If the input image is not two-dimensional, or if the dark-field and bright-field inputs are neither two-dimensional images nor three-dimensional image stacks.
+
+    Notes
+    -----
+    The flat-field correction is computed as
+
+    $$
+    I_{\\mathrm{FFC}} = \\frac{I-D}{B-D}\\,\\langle B-D\\rangle
+    $$
+
+    where $I$ is the raw image, $D$ is the dark-field image, and $B$ is the bright-field image.
+
+    All arithmetic operations are performed in float32 precision to avoid unsigned integer underflow and overflow. Image stacks are averaged directly in float32 precision to avoid unnecessary memory allocation.
+
+    Zero values in the dark-corrected bright-field image are replaced with one to avoid division by zero.
+
+    The original input arrays are not modified.
+
+    Examples
+    --------
+    ```py
+    import numpy as np
+    from shimexpy import ffc
+
+    image = np.full((256, 256), 500, dtype=np.uint16)
+    dark = np.full((256, 256), 100, dtype=np.uint16)
+    bright = np.full((256, 256), 1000, dtype=np.uint16)
+
+    corrected = ffc(image, dark, bright)
+    ```
     """
+    if image.shape != dark.shape or image.shape != bright.shape:
+        raise ValueError("Image, dark-field and bright-field must have the same shape.")
+
     if dark.ndim == 3:
         dark = np.mean(dark, axis=0, dtype=np.float32)
+    elif dark.ndim == 2:
+        dark = dark.astype(np.float32, copy=False)
+    else:
+        raise ValueError("Dark-field input must be a 2D image or a 3D image stack.")
 
     if bright.ndim == 3:
         bright = np.mean(bright, axis=0, dtype=np.float32)
+    elif bright.ndim == 2:
+        bright = bright.astype(np.float32, copy=False)
+    else:
+        raise ValueError("Bright-field input must be a 2D image or a 3D image stack.")
 
-    # ---------------------------------------------
     # Dark correction: (I - D)
-    # ---------------------------------------------
-    img = image.astype(np.float32)
-    image_darkcorrected = img - dark
+    if image.ndim != 2:
+        raise ValueError("Input image must be 2D.")
 
-    # ---------------------------------------------
-    # Bright correction: (I - D) / (F - D)
-    # avoiding divide-by-zero
-    # ---------------------------------------------
-    bright_darkcorrected = bright - dark
-    bright_darkcorrected[bright_darkcorrected == 0] = 1
+    img = image.astype(np.float32, copy=False)
+    image_darked = img - dark
 
-    image_ffcnorm = image_darkcorrected / bright_darkcorrected * np.mean(bright_darkcorrected)
+    # Bright correction: (I - D) / (F - D) * mean(F - D)
+    bright_darked = bright - dark
+    bright_darked[bright_darked == 0] = 1
 
-    # ---------------------------------------------
+    image_ffc_norm = image_darked / bright_darked * np.mean(bright_darked)
+
     # Optional rotation
-    # ---------------------------------------------
     if angle != 0:
-        image_ffcnorm = rotate(image_ffcnorm, angle, preserve_range=True)
+        image_ffc_norm = rotate(image_ffc_norm, angle, preserve_range=True)
 
-    # ---------------------------------------------
     # Optional cropping
-    # ---------------------------------------------
     if allow_crop and crop is not None:
         y0, y1, x0, x1 = crop
-        image_ffcnorm = image_ffcnorm[y0:y1, x0:x1]
+        image_ffc_norm = image_ffc_norm[y0:y1, x0:x1]
 
-    return image_ffcnorm
+    return image_ffc_norm
 
 
 class FFCQualityAssessment:
     """
-    Quality assessment tools for Flat-Field Correction (FFC).
+    Assess the quality of flat-field correction (FFC).
 
-    Provides:
-        - 2D statistics
-        - 1D averaged line profiles
-        - Publication-ready plots
-        - Comparison metrics between RAW and FFC images
+    Compare a raw image with its flat-field corrected counterpart using
+    global image statistics, averaged intensity profiles, non-uniformity
+    maps, and visualization tools.
+
+    Parameters
+    ----------
+    raw : np.ndarray
+        The two-dimensional raw image before flat-field correction.
+    ffc : np.ndarray
+        The corresponding flat-field corrected image with the same shape.
+
+    Attributes
+    ----------
+    raw : np.ndarray
+        The raw image stored in float32 format.
+    ffc : np.ndarray
+        The corrected image stored in float32 format.
+    h : int
+        Image height in pixels.
+    w : int
+        Image width in pixels.
+
+    Raises
+    ------
+    ValueError
+        If the images have different shapes or their shape cannot be
+        unpacked into two spatial dimensions.
+
+    Notes
+    -----
+    Both images should represent the same spatial region and be spatially
+    aligned. The input arrays are not modified.
+
+    The metrics describe intensity variations rather than isolating
+    detector artifacts from actual sample structures. For assessing
+    flat-field uniformity, use images acquired without a sample.
+
+    Examples
+    --------
+    ```py
+    from shimexpy import FFCQualityAssessment, load_image
+
+    raw = load_image("raw.tif")
+    corrected = load_image("corrected.tif")
+
+    assessment = FFCQualityAssessment(raw, corrected)
+
+    stats = assessment.compute_stats_2d()
+    fig_raw, fig_diagonal = assessment.plot_images()
+    ```
     """
 
-    def __init__(self, raw: np.ndarray, ffc: np.ndarray):
+    def __init__(self, raw: np.ndarray, ffc: np.ndarray) -> None:
         if raw.shape != ffc.shape:
             raise ValueError("RAW and FFC images must have the same shape.")
 
@@ -99,6 +181,19 @@ class FFCQualityAssessment:
 
 
     def _slope(self, profile: np.ndarray) -> float:
+        """
+        Estimate the slope of a profile using a linear least-squares fit.
+
+        Parameters
+        ----------
+        profile : np.ndarray
+            One-dimensional intensity profile.
+
+        Returns
+        -------
+        slope : float
+            Fitted intensity slope per pixel.
+        """
         x = np.arange(profile.size, dtype=np.float32)
         # slope of best-fit line via polyfit
         m, _ = np.polyfit(x, profile.astype(np.float32), 1)
@@ -107,7 +202,34 @@ class FFCQualityAssessment:
     # -------------------------------------------------------
     # 2D STATISTICS
     # -------------------------------------------------------
-    def compute_stats_2d(self):
+    def _compute_stats_2d(self) -> dict[str, float]:
+        """
+        Compute global intensity statistics for the raw and corrected images.
+
+        Returns
+        -------
+        metrics : dict[str, float]
+            Mean intensity, population standard deviation, peak-to-peak
+            intensity range, relative non-uniformity, and percentage
+            reductions in standard deviation and peak-to-peak range.
+
+            The suffixes `_raw` and `_ffc` identify the corresponding image.
+
+        Raises
+        ------
+        ZeroDivisionError
+            If the raw image has zero standard deviation or zero intensity
+            range.
+
+        Notes
+        -----
+        Relative non-uniformity is defined as the standard deviation divided
+        by the mean intensity. A zero mean yields a value of zero in this
+        implementation.
+
+        Percentage reduction is calculated relative to the raw image.
+        Positive values indicate a reduction after flat-field correction.
+        """
         raw = self.raw
         ffc = self.ffc
 
@@ -127,8 +249,39 @@ class FFCQualityAssessment:
         return metrics
 
 
-    def compute_stats_1d(self):
-        profiles = self.compute_profiles()
+    def _compute_stats_1d(self) -> tuple[
+        dict[str, np.ndarray], dict[str, float], dict[str, float]
+    ]:
+        """
+        Compute statistical metrics for averaged intensity profiles.
+
+        Returns
+        -------
+        profiles : dict[str, np.ndarray]
+            The raw and corrected row-averaged and column-averaged profiles,
+            as returned by `compute_profiles`.
+        metrics_row : dict[str, float]
+            Statistics for the row-averaged profiles along the x-axis.
+        metrics_col : dict[str, float]
+            Statistics for the column-averaged profiles along the y-axis.
+
+        Notes
+        -----
+        The metrics include mean intensity, population standard deviation,
+        peak-to-peak range, relative non-uniformity, signed and absolute
+        linear slopes, and percentage reductions in standard deviation,
+        peak-to-peak range, absolute slope, and relative non-uniformity.
+
+        Slopes are obtained from a first-order polynomial fit to the profile.
+        For percentage reductions, non-positive baseline denominators are
+        replaced with one. A zero mean yields zero relative non-uniformity.
+
+        See Also
+        --------
+        compute_profiles : Compute averaged intensity profiles.
+        compute_stats_2d : Compute global image statistics.
+        """
+        profiles = self._compute_profiles()
 
         raw_row = profiles["row_raw"]
         ffc_row = profiles["row_ffc"]
@@ -194,8 +347,25 @@ class FFCQualityAssessment:
     # -------------------------------------------------------
     # AVERAGED PROFILES (1D)
     # -------------------------------------------------------
-    def compute_profiles(self):
-        """Compute averaged row profile (default) and column profile."""
+    def _compute_profiles(self) -> dict[str, np.ndarray]:
+        """
+        Compute row-averaged and column-averaged intensity profiles.
+
+        Returns
+        -------
+        profiles : dict[str, np.ndarray]
+            A dictionary containing the following profiles:
+
+            - `row_raw`: raw image averaged over rows (axis 0).
+            - `row_ffc`: corrected image averaged over rows (axis 0).
+            - `col_raw`: raw image averaged over columns (axis 1).
+            - `col_ffc`: corrected image averaged over columns (axis 1).
+
+        Notes
+        -----
+        Row-averaged profiles have one value per column (x-axis), while
+        column-averaged profiles have one value per row (y-axis).
+        """
         profile_row_raw = self.raw.mean(axis=0)
         profile_row_ffc = self.ffc.mean(axis=0)
 
@@ -210,10 +380,46 @@ class FFCQualityAssessment:
         }
 
 
-    def non_uniformity_map(self, mode="relative"):
+    def _non_uniformity_map(self, mode: str = "relative") -> tuple[np.ndarray, np.ndarray]:
         """
-        mode="relative": (I - mean(I)) / mean(I)
-        mode="zscore":   (I - mean(I)) / std(I)
+        Compute spatial non-uniformity maps for the raw and corrected images.
+
+        Parameters
+        ----------
+        mode : str, optional
+            Normalization method. Supported options are "relative" and "zscore".
+            Default is "relative".
+
+        Returns
+        -------
+        nu_raw : np.ndarray
+            Non-uniformity map of the raw image.
+        nu_ffc : np.ndarray
+            Non-uniformity map of the corrected image.
+
+        Raises
+        ------
+        ValueError
+            If the specified normalization mode is not supported.
+
+        Notes
+        -----
+        For "relative", the map is computed as
+
+        $$
+        N = \\frac{I-\\mu}{\\mu}
+        $$
+
+        For "zscore", the map is computed as
+
+        $$
+        N = \\frac{I-\\mu}{\\sigma}
+        $$
+
+        where $I$ is the image, $\\mu$ is its mean intensity, and
+        $\\sigma$ is its population standard deviation.
+
+        A zero denominator is replaced with one to avoid division by zero.
         """
         def _nu(img):
             mu = float(np.mean(img))
@@ -230,8 +436,22 @@ class FFCQualityAssessment:
     # -------------------------------------------------------
     # PLOTS
     # -------------------------------------------------------
-    def plot_profiles(self):
-        profiles, statistics_row, statistics_col = self.compute_stats_1d()
+    def _plot_profiles(self) -> tuple[Figure, Figure]:
+        """
+        Plot the averaged intensity profiles of the raw and corrected images.
+
+        Returns
+        -------
+        fig_row : matplotlib.figure.Figure
+            Figure comparing the row-averaged profiles along the x-axis.
+        fig_col : matplotlib.figure.Figure
+            Figure comparing the column-averaged profiles along the y-axis.
+
+        See Also
+        --------
+        compute_stats_1d : Compute the corresponding profile statistics.
+        """
+        profiles, statistics_row, statistics_col = self._compute_stats_1d()
 
         def _set_axes(ax, title, raw_line, ffc_line, statistics):
             ax.plot(raw_line, label="RAW", alpha=0.6)
@@ -282,9 +502,29 @@ class FFCQualityAssessment:
         return fig_row, fig_col
 
 
-    def plot_images(self):
+    def _plot_images(self) -> tuple[Figure, Figure]:
         # statistics = self.compute_stats_2d()
 
+        """
+        Plot the raw image, corrected image, and their difference.
+
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            Figure containing the raw image, corrected image, and signed
+            difference (RAW - FFC), with diagonal sampling lines overlaid.
+        fig_profile : matplotlib.figure.Figure
+            Figure comparing the corresponding diagonal intensity profiles.
+
+        Notes
+        -----
+        The diagonal profiles are sampled from the upper-left to the
+        lower-right corner using bilinear interpolation and a transverse
+        averaging width of three pixels.
+
+        The two intensity images use independently determined display
+        limits.
+        """
         def get_diagonal_profile(img, linewidth=3):
             from skimage.measure import profile_line
             from matplotlib.lines import Line2D
@@ -357,15 +597,46 @@ class FFCQualityAssessment:
         return fig, fig_profile
 
 
-    def plot_histograms(
+    def _plot_histograms(
         self,
-        bins=200,
-        density=False,
-        logy=False,
-        use_percentile=True,
-        p_low=0.5,
-        p_high=99.5
-    ):
+        bins: int = 200,
+        density: bool = False,
+        logy: bool = False,
+        use_percentile: bool = True,
+        p_low: float = 0.5,
+        p_high: float = 99.5
+    ) -> Figure:
+        """
+        Compare intensity distributions before and after flat-field correction.
+
+        Parameters
+        ----------
+        bins : int, optional
+            Number of histogram bins. Default is 200.
+        density : bool, optional
+            If True, plot probability densities instead of pixel counts.
+            Default is False.
+        logy : bool, optional
+            If True, use a logarithmic vertical axis. Default is False.
+        use_percentile : bool, optional
+            If True, determine the shared histogram range from percentiles
+            of the combined pixel values. Otherwise, use the full combined
+            intensity range. Default is True.
+        p_low : float, optional
+            Lower percentile of the shared histogram range. Default is 0.5.
+        p_high : float, optional
+            Upper percentile of the shared histogram range. Default is 99.5.
+
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            Figure containing the overlaid intensity histograms.
+
+        Notes
+        -----
+        Both histograms use the same intensity range and bin edges.
+        Pixel values outside the selected histogram range are excluded.
+        """
         raw = self.raw.ravel()
         ffc = self.ffc.ravel()
 
@@ -395,8 +666,31 @@ class FFCQualityAssessment:
         return fig
 
 
-    def plot_non_uniformity_maps(self, mode="relative"):
-        nu_raw, nu_ffc = self.non_uniformity_map(mode=mode)
+    def _plot_non_uniformity_maps(self, mode: str = "relative") -> Figure:
+        """
+        Plot non-uniformity maps before and after flat-field correction.
+
+        Parameters
+        ----------
+        mode : str, optional
+            Normalization method, either "relative" or "zscore".
+            Default is "relative".
+
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            Figure containing both non-uniformity maps.
+
+        Notes
+        -----
+        Both maps use a shared symmetric intensity scale centered at zero
+        to facilitate direct visual comparison.
+
+        See Also
+        --------
+        non_uniformity_map : Compute the non-uniformity maps.
+        """
+        nu_raw, nu_ffc = self._non_uniformity_map(mode=mode)
         vmax = max(np.abs(nu_raw).max(), np.abs(nu_ffc).max())
 
         fig, axes = plt.subplots(1, 2, figsize=(6, 3))
@@ -414,10 +708,30 @@ class FFCQualityAssessment:
     # -------------------------------------------------------
     # FULL REPORT
     # -------------------------------------------------------
-    def report(self):
+    def report(self) -> dict:
+        """
+        Collect the one-dimensional and two-dimensional assessment results.
+
+        Returns
+        -------
+        report : dict
+            A dictionary containing:
+
+            - `1D_stats`: profiles, row metrics, and column metrics.
+            - `2D_stats`: global intensity statistics.
+
+        Notes
+        -----
+        The report contains numerical results only. No figures are generated.
+
+        See Also
+        --------
+        compute_stats_1d : Compute averaged profile statistics.
+        compute_stats_2d : Compute global image statistics.
+        """
         return {
-            "1D_stats": self.compute_stats_1d(),
-            "2D_stats": self.compute_stats_2d(),
+            "1D_stats": self._compute_stats_1d(),
+            "2D_stats": self._compute_stats_2d(),
         }
 
 

@@ -1,13 +1,7 @@
 import xarray as xr
 
-try:
-    import cupy as cp
-    _USE_CUDA = cp.is_available()
-except Exception:
-    _USE_CUDA = False
 
-
-def apply_harmonic_chunking(
+def _apply_harmonic_chunking(
     dataset_or_array: xr.DataArray,
     chunks: dict | None = None
 ) -> xr.DataArray:

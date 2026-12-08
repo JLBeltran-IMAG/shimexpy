@@ -1,6 +1,6 @@
 # Core Functions
 
-## Contrast Module
+## Contrast Module (space domain)
 
 ::: shimexpy.core.contrast
     options:
@@ -8,7 +8,7 @@
         show_root_toc_entry: false
         heading_level: 3
 
-## Spatial Harmonics (Fourier)
+## Fourier Harmonics Module (frequency domain)
 
 ::: shimexpy.core.fourier_harmonics
     options:
@@ -23,3 +23,10 @@
         show_root_heading: false
         show_root_toc_entry: false
         heading_level: 3
+
+
+## Dark-Field Module
+
+
+## Phase Retrieval Module
+

@@ -24,6 +24,11 @@ nav = [
     { "Tutorial 4" = "tutorials/tutorial4.md" }
   ] },
 ]
+extra_javascript = [
+  "javascripts/mathjax.js",
+  "https://unpkg.com/mathjax@3/es5/tex-mml-chtml.js",
+]
+
 
 [project.theme]
 variant = "modern"
@@ -35,6 +40,8 @@ features = [
     "navigation.top",
     "toc.follow",
     "search.highlight",
+    "content.code.copy",
+    "content.code.select",
 ]
 logo = "assets/images/logo_text.svg"
 favicon = "assets/images/logo.svg"
@@ -47,6 +54,7 @@ accent = "custom"
 toggle.icon = "lucide/sun"
 toggle.name = "Switch to dark mode"
 
+
 [[project.theme.palette]]
 scheme = "slate"
 primary = "custom"
@@ -54,11 +62,14 @@ accent = "custom"
 toggle.icon = "lucide/moon"
 toggle.name = "Switch to light mode"
 
+
 [project.markdown_extensions]
 attr_list = {}
 md_in_html = {}
 pymdownx.emoji.emoji_generator = "zensical.extensions.emoji.to_svg"
 pymdownx.emoji.emoji_index = "zensical.extensions.emoji.twemoji"
+pymdownx.arithmatex.generic = true
+
 
 # Python API documentation
 [project.plugins.mkdocstrings.handlers.python]

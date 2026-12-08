@@ -6,12 +6,13 @@ This package provides tools for spatial harmonics X-ray imaging analysis.
 """
 
 # Import main functionality
-from shimexpy.core.spatial_harmonics import (
+from .core.fourier_harmonics import (
     shi_fft,
-    get_fourier_harmonics
+    get_fourier_harmonics,
+    get_projected_period,
 )
 
-from shimexpy.core.contrast import (
+from .core.contrast import (
     contrast_retrieval,
     get_spatial_harmonics,
     get_contrast,
@@ -20,29 +21,27 @@ from shimexpy.core.contrast import (
     get_all_harmonic_contrasts
 )
 
-from shimexpy.core.unwrapping import (
+from .core.unwrapping import (
     skimage_unwrap,
     ls_unwrap
 )
 
-from shimexpy.io.file_io import (
+from .io.file_io import (
     load_image,
     save_image,
     save_block_grid,
-    load_block_grid,
-    save_results,
-    load_results
+    load_block_grid
 )
 
-from shimexpy.utils.ffc import ffc, FFCQualityAssessment
-from shimexpy.utils.crop import cropImage as crop
-from shimexpy.utils.parallelization import apply_harmonic_chunking
+from .utils.ffc import ffc, FFCQualityAssessment
+from .utils.crop import crop
 
 
 __all__ = [
     # Spatial Harmonics
     "shi_fft",
     "get_fourier_harmonics",
+    "get_projected_period",
     "contrast_retrieval",
     "get_spatial_harmonics",
     "get_contrast",
@@ -59,14 +58,11 @@ __all__ = [
     "save_image",
     "save_block_grid",
     "load_block_grid",
-    "save_results",
-    "load_results",
 
     # Utilities
     "ffc",
     "FFCQualityAssessment",
     "crop",
-    "apply_harmonic_chunking"
 ]
 
 # Version information

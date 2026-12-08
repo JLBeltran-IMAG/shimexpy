@@ -1,10 +1,13 @@
+from __future__ import annotations
+
 import numpy as np
 import tkinter as tk
 from tkinter import Canvas, Button
 from PIL import Image, ImageTk, ImageEnhance
+from ._roi_selector import ROISelectorPyQtGraph
 
 
-def normalize_image_for_display(img_16bit: np.ndarray) -> Image.Image:
+def _normalize_image_for_display(img_16bit: np.ndarray) -> Image.Image:
     """
     Normaliza una imagen de 16 bits a 8 bits para visualización.
 
@@ -36,7 +39,7 @@ class ROISelector(tk.Tk):
         self.title("Region of Interest")
 
         # Open image
-        self.image = normalize_image_for_display(image)
+        self.image = _normalize_image_for_display(image)
         self.original_width, self.original_height = self.image.size
 
         # Geometry of the window
@@ -183,8 +186,54 @@ class ROISelector(tk.Tk):
         self.canvas.itemconfig(self.canvas_image_id, image=self.tk_image)
 
 
-def cropImage(image: np.ndarray):
-    app = ROISelector(image)
-    app.mainloop()
-    return app.roi_coords
+def crop(image: np.ndarray) -> list[tuple[int, int, int, int]]:
+    """
+    Interactively select and analyze multiple rectangular regions of interest (ROIs).
 
+    This function opens a graphical interface for selecting, moving, resizing, duplicating, and removing rectangular ROIs. Statistical measurements are automatically updated and displayed alongside the image.
+
+    Parameters
+    ----------
+    image : np.ndarray
+        A non-empty, two-dimensional, real-valued image. The original intensity values and data type are preserved.
+
+    Returns
+    -------
+    roi_coords : list of tuple of int
+        A list containing the selected ROI boundaries `(y0, y1, x0, x1)`, ordered by ROI identifier. Coordinates are expressed in original image pixels and are directly compatible with NumPy slicing. An empty list is returned if the selection is cancelled.
+
+    Notes
+    -----
+    The graphical interface provides the following functionalities:
+
+    - Multiple rectangular ROI selection.
+    - Interactive ROI movement and resizing.
+    - Zooming and panning.
+    - Histogram-based intensity adjustment.
+    - Brightness and contrast adjustment.
+    - Real-time statistical measurements.
+    - Copy, paste, duplicate, delete, undo, and redo operations through the toolbar, context menu, and keyboard shortcuts.
+
+    For each ROI, the following statistical quantities are computed:
+
+    - Standard deviation (population).
+    - Mean intensity.
+    - Area in pixels.
+    - Maximum intensity.
+    - Minimum intensity.
+
+    All statistical measurements are computed using the original image data. Non-finite values are excluded from intensity statistics, while the area includes all pixels within the ROI.
+
+    Display adjustments do not modify the original image.
+
+    ROI boundaries are clipped to the image dimensions, with exclusive upper limits.
+
+    This function must be called from the GUI thread. An existing QApplication instance is reused when available.
+    """
+    selector = ROISelectorPyQtGraph(image)
+    try:
+        if selector.mainloop() == selector.DialogCode.Accepted:
+            return selector.roi_coords
+        return []
+    finally:
+        selector.deleteLater()

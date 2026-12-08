@@ -30,7 +30,10 @@ dependencies = [
     "matplotlib",
     "scikit-image",
     "tifffile",
-    "scipy"
+    "scipy",
+    "pyqtgraph>=0.13.7",
+    "PySide6>=6.6",
+    "Pillow"
 ]
 
 [project.optional-dependencies]
